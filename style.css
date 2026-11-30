@@ -28,6 +28,11 @@ body { color: #f2f4f4; }
   background: #11151a;
 }
 
+button:disabled {
+  cursor: wait;
+  opacity: .65;
+}
+
 canvas {
   display: block;
   width: 100%;

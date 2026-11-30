@@ -9,7 +9,8 @@
     <script type="importmap">
       {
         "imports": {
-          "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"
+          "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+          "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
         }
       }
     </script>
@@ -45,14 +46,14 @@
         <div class="overlay-card">
           <div class="eyebrow"><span></span>單人訓練 · 回合制</div>
           <h1 id="overlay-title">準備進場<span>.</span></h1>
-          <p id="overlay-copy">每回合會隨機刷新 5–20 名 BOT，擊敗全部對手即可取勝。</p>
+          <p id="overlay-copy">每回合隨機刷新 5–20 名 BOT。敵人滿血 100 HP，頭部命中造成 80 傷害，身體命中造成 20 傷害。</p>
           <div class="controls">
             <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><span>移動</span></div>
             <div><kbd>滑鼠</kbd><span>瞄準</span><kbd>左鍵</kbd><span>射擊</span></div>
             <div><kbd>R</kbd><span>重新裝填</span><kbd>Esc</kbd><span>暫停</span></div>
           </div>
           <button id="start-button" type="button">進入訓練場 <span>→</span></button>
-          <small class="footnote">建議使用桌面瀏覽器與滑鼠遊玩</small>
+          <small class="footnote">素材：Kenney Prototype Kit（CC0）· 建議使用桌面瀏覽器與滑鼠遊玩</small>
         </div>
       </section>
     </main>

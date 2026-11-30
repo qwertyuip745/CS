@@ -1,12 +1,13 @@
 import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x89969b);
-scene.fog = new THREE.Fog(0x89969b, 24, 58);
+scene.background = new THREE.Color(0x87949d);
+scene.fog = new THREE.Fog(0x87949d, 38, 105);
 
-const camera = new THREE.PerspectiveCamera(76, window.innerWidth / window.innerHeight, 0.1, 100);
+const camera = new THREE.PerspectiveCamera(76, window.innerWidth / window.innerHeight, 0.1, 120);
 camera.rotation.order = "YXZ";
-camera.position.set(0, 1.65, 12);
+camera.position.set(0, 1.65, 24);
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
@@ -31,15 +32,21 @@ const reserveValue = document.querySelector("#reserve-value");
 const notice = document.querySelector("#notice");
 const hitMarker = document.querySelector("#hit-marker");
 
+const ARENA_HALF = 30;
+const ARENA_SPAN = ARENA_HALF * 2;
+const BOUNDARY_CENTER = ARENA_HALF + 0.5;
+const PLAYABLE_LIMIT = ARENA_HALF - 0.8;
+const SPAWN_LIMIT = ARENA_HALF - 2.5;
 const obstacleSpecs = [
-  { x: 0, z: 0, w: 3.2, d: 2.2, h: 1.8 },
-  { x: -7, z: -5, w: 4.2, d: 1.5, h: 1.4 },
-  { x: 7, z: -5, w: 4.2, d: 1.5, h: 1.4 },
-  { x: -7, z: 5, w: 1.6, d: 4, h: 1.7 },
-  { x: 7, z: 5, w: 1.6, d: 4, h: 1.7 },
-  { x: 0, z: -10, w: 7, d: 1.3, h: 1.5 },
-  { x: 0, z: 10, w: 7, d: 1.3, h: 1.5 }
+  { x: 0, z: 0, w: 3.2, d: 2.2, h: 1.72 },
+  { x: -7, z: -5, w: 4.2, d: 1.5, h: 1.72 },
+  { x: 7, z: -5, w: 4.2, d: 1.5, h: 1.72 },
+  { x: -7, z: 5, w: 1.6, d: 4, h: 1.72 },
+  { x: 7, z: 5, w: 1.6, d: 4, h: 1.72 },
+  { x: 0, z: -10, w: 7, d: 1.3, h: 1.72 },
+  { x: 0, z: 10, w: 7, d: 1.3, h: 1.72 }
 ];
+const solidSpecs = obstacleSpecs.slice();
 const obstacleMeshes = [];
 const boundaryMeshes = [];
 const bots = [];
@@ -53,6 +60,12 @@ const projectileMaterials = {
   player: new THREE.MeshBasicMaterial({ color: 0xc9fa58 }),
   enemy: new THREE.MeshBasicMaterial({ color: 0xff765b })
 };
+const floor = new THREE.Mesh(
+  new THREE.PlaneGeometry(ARENA_SPAN + 2, ARENA_SPAN + 2),
+  new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
+);
+floor.rotation.x = -Math.PI / 2;
+scene.add(floor);
 const trailMaterials = {
   player: new THREE.LineBasicMaterial({ color: 0xe9ffab, transparent: true, opacity: 0.75 }),
   enemy: new THREE.LineBasicMaterial({ color: 0xff9578, transparent: true, opacity: 0.7 })
@@ -71,62 +84,326 @@ let isReloading = false;
 let reloadTimer = 0;
 let noticeTimer = 0;
 let hitMarkerTimer = 0;
+const prototypeModels = new Map();
 
 const player = {
-  position: new THREE.Vector3(0, 1.65, 12),
+  position: new THREE.Vector3(0, 1.65, 24),
   radius: 0.38,
   speed: 5.2
 };
 
-scene.add(new THREE.HemisphereLight(0xdce9ed, 0x45535a, 2.15));
+scene.add(new THREE.HemisphereLight(0xe5f2ff, 0x45535a, 2.3));
 const sun = new THREE.DirectionalLight(0xffe6c6, 2.6);
 sun.position.set(-9, 18, 8);
 sun.castShadow = true;
 sun.shadow.mapSize.set(1024, 1024);
-sun.shadow.camera.left = -22;
-sun.shadow.camera.right = 22;
-sun.shadow.camera.top = 22;
-sun.shadow.camera.bottom = -22;
+sun.shadow.camera.left = -ARENA_HALF - 2;
+sun.shadow.camera.right = ARENA_HALF + 2;
+sun.shadow.camera.top = ARENA_HALF + 2;
+sun.shadow.camera.bottom = -ARENA_HALF - 2;
 scene.add(sun);
 
-const floor = new THREE.Mesh(
-  new THREE.PlaneGeometry(42, 42),
-  new THREE.MeshStandardMaterial({ color: 0x626e70, roughness: 0.92 })
-);
-floor.rotation.x = -Math.PI / 2;
-floor.receiveShadow = true;
-scene.add(floor);
+function addArenaSpotlights() {
+  const rigs = [
+    { source: [-28.5, 3.2, -28.5], target: [-9, 0.2, -9] },
+    { source: [28.5, 3.2, -28.5], target: [9, 0.2, -9] },
+    { source: [-28.5, 3.2, 28.5], target: [-9, 0.2, 9] },
+    { source: [28.5, 3.2, 28.5], target: [9, 0.2, 9] }
+  ];
+  const beamMaterial = new THREE.MeshBasicMaterial({
+    color: 0xffe4b0,
+    transparent: true,
+    opacity: 0.035,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending
+  });
+  const beamDirection = new THREE.Vector3(0, -1, 0);
 
-const grid = new THREE.GridHelper(40, 40, 0x8b9994, 0x75817e);
-grid.position.y = 0.012;
-grid.material.transparent = true;
-grid.material.opacity = 0.22;
-scene.add(grid);
+  for (const rig of rigs) {
+    const source = new THREE.Vector3(...rig.source);
+    const target = new THREE.Vector3(...rig.target);
+    const direction = target.clone().sub(source);
+    const distance = direction.length();
+    direction.normalize();
 
-function addBox(x, y, z, width, height, depth, color, castShadow = true) {
+    const spotlight = new THREE.SpotLight(0xffe2ad, 120, 32, 0.58, 0.75, 2);
+    spotlight.position.copy(source);
+    spotlight.target.position.copy(target);
+    scene.add(spotlight, spotlight.target);
+
+    const beam = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.04, 1.1, distance, 32, 1, true),
+      beamMaterial
+    );
+    beam.position.copy(source).add(target).multiplyScalar(0.5);
+    beam.quaternion.setFromUnitVectors(beamDirection, direction);
+    scene.add(beam);
+
+    const emitter = new THREE.Mesh(
+      new THREE.SphereGeometry(0.14, 10, 8),
+      new THREE.MeshBasicMaterial({ color: 0xffe8c2, toneMapped: false })
+    );
+    emitter.position.copy(source);
+    scene.add(emitter);
+  }
+}
+
+function addCollisionBox(position, size, target) {
   const mesh = new THREE.Mesh(
-    new THREE.BoxGeometry(width, height, depth),
-    new THREE.MeshStandardMaterial({ color, roughness: 0.82 })
+    new THREE.BoxGeometry(size.x, size.y, size.z),
+    new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
   );
-  mesh.position.set(x, y, z);
-  mesh.castShadow = castShadow;
-  mesh.receiveShadow = true;
+  mesh.position.copy(position);
   scene.add(mesh);
-  return mesh;
+  target.push(mesh);
 }
 
-for (const spec of obstacleSpecs) {
-  const mesh = addBox(spec.x, spec.h / 2, spec.z, spec.w, spec.h, spec.d, 0x65706b);
-  obstacleMeshes.push(mesh);
-  addBox(spec.x, spec.h + 0.025, spec.z, spec.w + 0.08, 0.05, spec.d + 0.08, 0xc3ac77, false);
+function addPrototypeInstances(
+  name,
+  placements,
+  { castShadow = true, receiveShadow = true, materialColor = null, doubleSided = false } = {}
+) {
+  if (placements.length === 0) return;
+  const prototype = prototypeModels.get(name);
+  const sourceMeshes = [];
+  prototype.updateMatrixWorld(true);
+  prototype.traverse((part) => {
+    if (part.isMesh) sourceMeshes.push(part);
+  });
+
+  for (const source of sourceMeshes) {
+    let material = source.material;
+    if (materialColor !== null || doubleSided) {
+      material = source.material.clone();
+      if (materialColor !== null) material.color.set(materialColor);
+      if (doubleSided) material.side = THREE.DoubleSide;
+    }
+    const instances = new THREE.InstancedMesh(source.geometry, material, placements.length);
+    const transform = new THREE.Object3D();
+    for (let index = 0; index < placements.length; index += 1) {
+      const placement = placements[index];
+      transform.position.set(placement.x, placement.y, placement.z);
+      transform.rotation.set(0, placement.rotationY || 0, 0);
+      transform.scale.set(
+        placement.scaleX || 1,
+        placement.scaleY || 1,
+        placement.scaleZ || 1
+      );
+      transform.updateMatrix();
+      instances.setMatrixAt(index, transform.matrix.clone().multiply(source.matrixWorld));
+    }
+    instances.instanceMatrix.needsUpdate = true;
+    instances.castShadow = castShadow;
+    instances.receiveShadow = receiveShadow;
+    instances.computeBoundingSphere();
+    scene.add(instances);
+  }
 }
 
-boundaryMeshes.push(
-  addBox(0, 1.5, -20.5, 42, 3, 1, 0x4d5958),
-  addBox(0, 1.5, 20.5, 42, 3, 1, 0x4d5958),
-  addBox(-20.5, 1.5, 0, 1, 3, 42, 0x4d5958),
-  addBox(20.5, 1.5, 0, 1, 3, 42, 0x4d5958)
-);
+async function loadPrototypeKit() {
+  const modelNames = [
+    "floor-square",
+    "wall",
+    "wall-corner",
+    "crate",
+    "crate-color",
+    "target-a-square",
+    "target-b-square",
+    "flag",
+    "button-floor-square"
+  ];
+  const loader = new GLTFLoader();
+  const models = await Promise.all(modelNames.map(async (name) => {
+    const gltf = await loader.loadAsync(
+      `./kenney_prototype-kit/Models/GLB%20format/${name}.glb`
+    );
+    return [name, gltf.scene];
+  }));
+  for (const [name, model] of models) prototypeModels.set(name, model);
+}
+
+function buildEnvironment() {
+  const floorTiles = [];
+  for (let x = -ARENA_HALF + 0.5; x < ARENA_HALF; x += 1) {
+    for (let z = -ARENA_HALF + 0.5; z < ARENA_HALF; z += 1) {
+      floorTiles.push({ x, y: 0, z });
+    }
+  }
+  addPrototypeInstances("floor-square", floorTiles, { castShadow: false });
+
+  const walls = [];
+  const boundarySegments = ARENA_SPAN + 2;
+  for (let index = 0; index < boundarySegments; index += 1) {
+    const offset = -BOUNDARY_CENTER + index;
+    walls.push(
+      { x: offset, y: 0, z: -BOUNDARY_CENTER, rotationY: Math.PI / 2, scaleX: 5, scaleY: 3 },
+      { x: offset, y: 0, z: BOUNDARY_CENTER, rotationY: Math.PI / 2, scaleX: 5, scaleY: 3 },
+      { x: -BOUNDARY_CENTER, y: 0, z: offset, scaleX: 5, scaleY: 3 },
+      { x: BOUNDARY_CENTER, y: 0, z: offset, scaleX: 5, scaleY: 3 }
+    );
+  }
+  addPrototypeInstances("wall", walls);
+  addPrototypeInstances("wall-corner", [
+    { x: -BOUNDARY_CENTER, y: 0, z: -BOUNDARY_CENTER, scaleY: 3 },
+    { x: -BOUNDARY_CENTER, y: 0, z: BOUNDARY_CENTER, scaleY: 3 },
+    { x: BOUNDARY_CENTER, y: 0, z: -BOUNDARY_CENTER, scaleY: 3 },
+    { x: BOUNDARY_CENTER, y: 0, z: BOUNDARY_CENTER, scaleY: 3 }
+  ]);
+  for (const wall of [
+    { position: new THREE.Vector3(0, 1.5, -BOUNDARY_CENTER), size: new THREE.Vector3(boundarySegments, 3, 1) },
+    { position: new THREE.Vector3(0, 1.5, BOUNDARY_CENTER), size: new THREE.Vector3(boundarySegments, 3, 1) },
+    { position: new THREE.Vector3(-BOUNDARY_CENTER, 1.5, 0), size: new THREE.Vector3(1, 3, boundarySegments) },
+    { position: new THREE.Vector3(BOUNDARY_CENTER, 1.5, 0), size: new THREE.Vector3(1, 3, boundarySegments) }
+  ]) {
+    addCollisionBox(wall.position, wall.size, boundaryMeshes);
+  }
+
+  const crates = [[], []];
+  for (const [index, spec] of obstacleSpecs.entries()) {
+    addCollisionBox(
+      new THREE.Vector3(spec.x, spec.h / 2, spec.z),
+      new THREE.Vector3(spec.w, spec.h, spec.d),
+      obstacleMeshes
+    );
+    const spacing = 0.86;
+    const columns = Math.max(1, Math.floor(spec.w / spacing));
+    const rows = Math.max(1, Math.floor(spec.d / spacing));
+    const layers = 2;
+    const crateGroup = crates[index % crates.length];
+    for (let layer = 0; layer < layers; layer += 1) {
+      for (let column = 0; column < columns; column += 1) {
+        for (let row = 0; row < rows; row += 1) {
+          crateGroup.push({
+            x: spec.x + (column - (columns - 1) / 2) * spacing,
+            y: layer * spacing,
+            z: spec.z + (row - (rows - 1) / 2) * spacing,
+            scaleX: 1.7,
+            scaleY: 1.7,
+            scaleZ: 1.7
+          });
+        }
+      }
+    }
+  }
+  addPrototypeInstances("crate-color", crates[0]);
+  addPrototypeInstances("crate", crates[1]);
+
+  const buildingWalls = [];
+  const buildingRoofs = [];
+  function addBuildingWall(x, z, rotationY = 0) {
+    buildingWalls.push({
+      x,
+      y: 0,
+      z,
+      rotationY,
+      scaleX: 5,
+      scaleY: 4
+    });
+    addCollisionBox(
+      new THREE.Vector3(x, 2, z),
+      new THREE.Vector3(1, 4, 1),
+      obstacleMeshes
+    );
+    solidSpecs.push({ x, z, w: 1, d: 1, h: 4 });
+  }
+
+  function addTrainingBuilding(centerX, centerZ) {
+    const doorSide = centerX > 0 ? "west" : "east";
+    for (let index = 0; index < 8; index += 1) {
+      const offset = index - 3.5;
+      addBuildingWall(centerX + offset, centerZ - 4, Math.PI / 2);
+      addBuildingWall(centerX + offset, centerZ + 4, Math.PI / 2);
+      if (doorSide !== "west" || (index !== 3 && index !== 4)) {
+        addBuildingWall(centerX - 4, centerZ + offset);
+      }
+      if (doorSide !== "east" || (index !== 3 && index !== 4)) {
+        addBuildingWall(centerX + 4, centerZ + offset);
+      }
+
+      for (let roofIndex = 0; roofIndex < 8; roofIndex += 1) {
+        buildingRoofs.push({
+          x: centerX + offset,
+          y: 4,
+          z: centerZ + roofIndex - 3.5
+        });
+      }
+    }
+    addCollisionBox(
+      new THREE.Vector3(centerX, 4, centerZ),
+      new THREE.Vector3(8, 0.15, 8),
+      obstacleMeshes
+    );
+  }
+
+  for (const centerX of [-18, 18]) {
+    for (const centerZ of [-18, 18]) {
+      addTrainingBuilding(centerX, centerZ);
+    }
+  }
+  addPrototypeInstances("wall", buildingWalls);
+  addPrototypeInstances("floor-square", buildingRoofs, {
+    doubleSided: true,
+    materialColor: 0x626e78
+  });
+
+  const targets = [];
+  for (const [index, x] of [-14, 0, 14].entries()) {
+    targets.push({
+      x,
+      y: 0,
+      z: -28.8,
+      rotationY: -Math.PI / 2,
+      scaleX: 2.5,
+      scaleY: 2.5,
+      scaleZ: 2.5
+    });
+    targets.push({
+      x,
+      y: 0,
+      z: 28.8,
+      rotationY: Math.PI / 2,
+      scaleX: 2.5,
+      scaleY: 2.5,
+      scaleZ: 2.5
+    });
+    if (index < 2) {
+      targets.push({
+        x: -28.8,
+        y: 0,
+        z: index === 0 ? -8 : 8,
+        rotationY: 0,
+        scaleX: 2.5,
+        scaleY: 2.5,
+        scaleZ: 2.5
+      });
+      targets.push({
+        x: 28.8,
+        y: 0,
+        z: index === 0 ? 8 : -8,
+        rotationY: Math.PI,
+        scaleX: 2.5,
+        scaleY: 2.5,
+        scaleZ: 2.5
+      });
+    }
+  }
+  addPrototypeInstances("target-a-square", targets.slice(0, 8));
+  addPrototypeInstances("target-b-square", targets.slice(8));
+  addPrototypeInstances("flag", [
+    { x: -26, y: 0, z: -26, scaleX: 3, scaleY: 3, scaleZ: 3 },
+    { x: 26, y: 0, z: -26, scaleX: 3, scaleY: 3, scaleZ: 3 },
+    { x: -26, y: 0, z: 26, scaleX: 3, scaleY: 3, scaleZ: 3 },
+    { x: 26, y: 0, z: 26, scaleX: 3, scaleY: 3, scaleZ: 3 }
+  ]);
+  addPrototypeInstances("button-floor-square", [
+    { x: -12, y: 0.01, z: 0, scaleX: 1.5, scaleY: 1.5, scaleZ: 1.5 },
+    { x: 12, y: 0.01, z: 0, scaleX: 1.5, scaleY: 1.5, scaleZ: 1.5 },
+    { x: 0, y: 0.01, z: -12, scaleX: 1.5, scaleY: 1.5, scaleZ: 1.5 },
+    { x: 0, y: 0.01, z: 12, scaleX: 1.5, scaleY: 1.5, scaleZ: 1.5 }
+  ]);
+  addArenaSpotlights();
+}
 
 const weapon = new THREE.Group();
 const weaponMaterial = new THREE.MeshStandardMaterial({ color: 0x252c2e, metalness: 0.6, roughness: 0.45 });
@@ -150,8 +427,10 @@ function createBot(x, z, index) {
   const head = new THREE.Mesh(new THREE.SphereGeometry(0.25, 12, 10), new THREE.MeshStandardMaterial({ color: 0xb98c6b }));
   head.position.y = 1.55;
   head.castShadow = true;
+  head.userData.hitZone = "head";
   const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.27, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2), dark);
   helmet.position.y = 1.68;
+  helmet.userData.hitZone = "head";
   const gun = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.58), dark);
   gun.position.set(0.29, 1.02, -0.24);
   group.add(body, head, helmet, gun);
@@ -159,20 +438,64 @@ function createBot(x, z, index) {
   group.traverse((part) => {
     if (part.isMesh) part.userData.botIndex = index;
   });
-  scene.add(group);
-  bots.push({
+  const healthBar = createBotHealthBar();
+  group.add(healthBar.sprite);
+  const bot = {
     group,
     health: 100,
+    healthBar,
     alive: true,
     shotCooldown: 1.5 + Math.random() * 3,
     strafeDirection: index % 2 ? 1 : -1,
     strafeTimer: 1.5 + index
-  });
+  };
+  updateBotHealthBar(bot);
+  scene.add(group);
+  bots.push(bot);
+}
+
+function createBotHealthBar() {
+  const canvas = document.createElement("canvas");
+  canvas.width = 160;
+  canvas.height = 32;
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("Unable to create the enemy health bar canvas.");
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: texture,
+    transparent: true,
+    depthWrite: false,
+    toneMapped: false
+  }));
+  sprite.position.y = 2.15;
+  sprite.scale.set(1.5, 0.3, 1);
+  sprite.raycast = () => {};
+  return { canvas, context, texture, sprite };
+}
+
+function updateBotHealthBar(bot) {
+  const { canvas, context, texture } = bot.healthBar;
+  const ratio = THREE.MathUtils.clamp(bot.health / 100, 0, 1);
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  context.fillStyle = "rgba(12, 16, 20, 0.88)";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.fillStyle = "#293139";
+  context.fillRect(5, 4, 150, 13);
+  context.fillStyle = ratio > 0.5 ? "#c9fa58" : ratio > 0.25 ? "#ffd166" : "#ff655b";
+  context.fillRect(6, 5, 148 * ratio, 11);
+  context.fillStyle = "#f2f4f4";
+  context.font = "bold 12px Segoe UI, sans-serif";
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.fillText(`${Math.ceil(bot.health)} / 100 HP`, 80, 25);
+  texture.needsUpdate = true;
 }
 
 function isBotSpawnAvailable(position, reservedPositions) {
   if (Math.hypot(position.x - player.position.x, position.z - player.position.z) < 8) return false;
-  if (obstacleSpecs.some((spec) =>
+  if (solidSpecs.some((spec) =>
     Math.abs(position.x - spec.x) < spec.w / 2 + 0.8 &&
     Math.abs(position.z - spec.z) < spec.d / 2 + 0.8
   )) return false;
@@ -183,15 +506,15 @@ function createRandomSpawnPositions(count) {
   const positions = [];
   for (let attempt = 0; positions.length < count && attempt < 1200; attempt += 1) {
     const candidate = new THREE.Vector3(
-      THREE.MathUtils.randFloat(-17.5, 17.5),
+      THREE.MathUtils.randFloat(-SPAWN_LIMIT, SPAWN_LIMIT),
       0,
-      THREE.MathUtils.randFloat(-17.5, 17.5)
+      THREE.MathUtils.randFloat(-SPAWN_LIMIT, SPAWN_LIMIT)
     );
     if (isBotSpawnAvailable(candidate, positions)) positions.push(candidate);
   }
 
-  for (let z = -17; positions.length < count && z <= 17; z += 2.5) {
-    for (let x = -17; positions.length < count && x <= 17; x += 2.5) {
+  for (let z = -SPAWN_LIMIT; positions.length < count && z <= SPAWN_LIMIT; z += 2.5) {
+    for (let x = -SPAWN_LIMIT; positions.length < count && x <= SPAWN_LIMIT; x += 2.5) {
       const candidate = new THREE.Vector3(x, 0, z);
       if (isBotSpawnAvailable(candidate, positions)) positions.push(candidate);
     }
@@ -226,7 +549,7 @@ function setState(nextState) {
   state = nextState;
   document.body.dataset.state = nextState;
   const messages = {
-    menu: ["準備進場", "每回合會隨機刷新 5–20 名 BOT，擊敗全部對手即可取勝。", "進入訓練場"],
+    menu: ["準備進場", "每回合隨機刷新 5–20 名 BOT。敵人滿血 100 HP，頭部命中造成 80 傷害，身體命中造成 20 傷害。", "進入訓練場"],
     paused: ["暫停中", "戰場已暫停。準備好後繼續回合。", "繼續遊戲"],
     won: ["回合勝利", "所有對手已被擊敗，做得好。", "再玩一回合"],
     lost: ["回合結束", "這次沒能守住訓練場，再試一次吧。", "重新開始"]
@@ -269,6 +592,8 @@ function clearProjectiles() {
 function removeBots() {
   for (const bot of bots) {
     scene.remove(bot.group);
+    bot.healthBar.texture.dispose();
+    bot.healthBar.sprite.material.dispose();
     bot.group.traverse((part) => {
       if (!part.isMesh) return;
       part.geometry.dispose();
@@ -280,8 +605,9 @@ function removeBots() {
 }
 
 function applyProjectileDamageToBot(bot, hit) {
-  const isHeadshot = hit.point.y > bot.group.position.y + 1.35;
-  bot.health -= isHeadshot ? 50 : 34;
+  const isHeadshot = hit.object.userData.hitZone === "head";
+  bot.health = Math.max(0, bot.health - (isHeadshot ? 80 : 20));
+  updateBotHealthBar(bot);
   hitMarker.classList.add("active");
   hitMarkerTimer = 0.12;
   if (bot.health <= 0) {
@@ -354,7 +680,12 @@ function updateProjectiles(delta) {
 
     projectile.mesh.position.copy(end);
     projectile.age += delta;
-    if (projectile.age > 1.4 || Math.abs(end.x) > 22 || Math.abs(end.z) > 22 || end.y < -1) {
+    if (
+      projectile.age > 1.4 ||
+      Math.abs(end.x) > ARENA_HALF + 3 ||
+      Math.abs(end.z) > ARENA_HALF + 3 ||
+      end.y < -1
+    ) {
       removeProjectile(index);
     }
   }
@@ -362,10 +693,10 @@ function updateProjectiles(delta) {
 
 function resolvePosition(position, radius) {
   const result = position.clone();
-  result.x = THREE.MathUtils.clamp(result.x, -19.2 + radius, 19.2 - radius);
-  result.z = THREE.MathUtils.clamp(result.z, -19.2 + radius, 19.2 - radius);
+  result.x = THREE.MathUtils.clamp(result.x, -PLAYABLE_LIMIT + radius, PLAYABLE_LIMIT - radius);
+  result.z = THREE.MathUtils.clamp(result.z, -PLAYABLE_LIMIT + radius, PLAYABLE_LIMIT - radius);
 
-  for (const spec of obstacleSpecs) {
+  for (const spec of solidSpecs) {
     const halfWidth = spec.w / 2 + radius;
     const halfDepth = spec.d / 2 + radius;
     if (Math.abs(result.x - spec.x) < halfWidth && Math.abs(result.z - spec.z) < halfDepth) {
@@ -484,7 +815,7 @@ function reload() {
 function resetRound() {
   clearProjectiles();
   removeBots();
-  player.position.set(0, 1.65, 12);
+  player.position.set(0, 1.65, 24);
   camera.position.copy(player.position);
   const botCount = 5 + Math.floor(Math.random() * 16);
   createRandomSpawnPositions(botCount).forEach((point, index) => createBot(point.x, point.z, index));
@@ -612,5 +943,17 @@ window.addEventListener("resize", () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
 
-resetRound();
-animate();
+startButton.disabled = true;
+startButton.textContent = "載入場景中…";
+loadPrototypeKit().then(() => {
+  buildEnvironment();
+  resetRound();
+  startButton.disabled = false;
+  startButton.innerHTML = "進入訓練場 <span>→</span>";
+  animate();
+}).catch((error) => {
+  overlayTitle.textContent = "場景載入失敗";
+  overlayCopy.textContent = "請確認 kenney_prototype-kit 素材資料夾完整，並重新整理頁面。";
+  startButton.textContent = "無法載入場景";
+  console.error("Failed to load Kenney Prototype Kit assets.", error);
+});
