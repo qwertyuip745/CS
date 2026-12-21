@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { clone as cloneSkinnedModel } from "three/addons/utils/SkeletonUtils.js";
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x87949d);
@@ -29,6 +30,8 @@ const healthValue = document.querySelector("#health-value");
 const healthBar = document.querySelector("#health-bar");
 const ammoValue = document.querySelector("#ammo-value");
 const reserveValue = document.querySelector("#reserve-value");
+const weaponName = document.querySelector("#weapon-name");
+const grenadeValue = document.querySelector("#grenade-count");
 const notice = document.querySelector("#notice");
 const hitMarker = document.querySelector("#hit-marker");
 
@@ -51,6 +54,9 @@ const obstacleMeshes = [];
 const boundaryMeshes = [];
 const bots = [];
 const projectiles = [];
+const pickups = [];
+const grenades = [];
+const explosions = [];
 const keys = new Set();
 const raycaster = new THREE.Raycaster();
 const screenCenter = new THREE.Vector2(0, 0);
@@ -70,11 +76,21 @@ const trailMaterials = {
   player: new THREE.LineBasicMaterial({ color: 0xe9ffab, transparent: true, opacity: 0.75 }),
   enemy: new THREE.LineBasicMaterial({ color: 0xff9578, transparent: true, opacity: 0.7 })
 };
+const weaponSpecs = {
+  rifle: { name: "標準步槍", magazineSize: 30, fireInterval: 220, reloadDuration: 1.25 },
+  machinegun: { name: "機關槍", magazineSize: 100, fireInterval: 150, reloadDuration: 2 }
+};
+const MAX_ACTIVE_PICKUPS = 4;
+const MAX_GRENADES = 3;
+const GRENADE_FUSE = 2.2;
+const GRENADE_RADIUS = 0.13;
 
 let state = "menu";
 let health = 100;
 let ammo = 30;
 let reserveAmmo = 90;
+let activeWeapon = "rifle";
+let grenadesCount = 1;
 let roundTime = 90;
 let yaw = 0;
 let pitch = 0;
@@ -84,7 +100,12 @@ let isReloading = false;
 let reloadTimer = 0;
 let noticeTimer = 0;
 let hitMarkerTimer = 0;
+let pickupSpawnTimer = 0;
 const prototypeModels = new Map();
+let enemyModel;
+let enemyModelHeight;
+let enemyWalkClip;
+let enemyShootClip;
 
 const player = {
   position: new THREE.Vector3(0, 1.65, 24),
@@ -214,13 +235,25 @@ async function loadPrototypeKit() {
     "button-floor-square"
   ];
   const loader = new GLTFLoader();
-  const models = await Promise.all(modelNames.map(async (name) => {
-    const gltf = await loader.loadAsync(
-      `./kenney_prototype-kit/Models/GLB%20format/${name}.glb`
-    );
-    return [name, gltf.scene];
-  }));
+  const [models, enemyGltf] = await Promise.all([
+    Promise.all(modelNames.map(async (name) => {
+      const gltf = await loader.loadAsync(
+        `./kenney_prototype-kit/Models/GLB%20format/${name}.glb`
+      );
+      return [name, gltf.scene];
+    })),
+    loader.loadAsync("./ass/walk%2Bshoot.glb")
+  ]);
   for (const [name, model] of models) prototypeModels.set(name, model);
+  enemyModel = enemyGltf.scene;
+  const enemyBounds = new THREE.Box3().setFromObject(enemyModel);
+  enemyModelHeight = enemyBounds.max.y - enemyBounds.min.y;
+  if (enemyModelHeight <= 0) throw new Error("Enemy model has no measurable height.");
+  enemyWalkClip = enemyGltf.animations.find((clip) => clip.name === "walk");
+  enemyShootClip = enemyGltf.animations.find((clip) => clip.name === "shoot");
+  if (!enemyWalkClip || !enemyShootClip) {
+    throw new Error("Enemy model must contain walk and shoot animations.");
+  }
 }
 
 function buildEnvironment() {
@@ -419,29 +452,40 @@ scene.add(camera);
 
 function createBot(x, z, index) {
   const group = new THREE.Group();
-  const uniform = new THREE.MeshStandardMaterial({ color: index % 2 ? 0x9b624c : 0x8a5148, roughness: 0.86 });
-  const dark = new THREE.MeshStandardMaterial({ color: 0x343b3c, roughness: 0.68 });
-  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.38, 0.65, 4, 8), uniform);
-  body.position.y = 0.83;
-  body.castShadow = true;
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.25, 12, 10), new THREE.MeshStandardMaterial({ color: 0xb98c6b }));
-  head.position.y = 1.55;
-  head.castShadow = true;
-  head.userData.hitZone = "head";
-  const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.27, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2), dark);
-  helmet.position.y = 1.68;
-  helmet.userData.hitZone = "head";
-  const gun = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.58), dark);
-  gun.position.set(0.29, 1.02, -0.24);
-  group.add(body, head, helmet, gun);
-  group.position.set(x, 0, z);
-  group.traverse((part) => {
-    if (part.isMesh) part.userData.botIndex = index;
+  const character = cloneSkinnedModel(enemyModel);
+  const characterBounds = new THREE.Box3().setFromObject(character);
+  const modelScale = 1.8 / enemyModelHeight;
+  character.scale.setScalar(modelScale);
+  character.position.y = -characterBounds.min.y * modelScale;
+  character.traverse((part) => {
+    if (!part.isMesh) return;
+    part.castShadow = true;
+    part.receiveShadow = true;
   });
+  group.add(character);
+  group.position.set(x, 0, z);
+
+  const mixer = new THREE.AnimationMixer(character);
+  const walkAction = mixer.clipAction(enemyWalkClip);
+  const shootAction = mixer.clipAction(enemyShootClip);
+  walkAction.play();
+  shootAction.setLoop(THREE.LoopOnce, 1);
+  shootAction.clampWhenFinished = true;
+  mixer.addEventListener("finished", (event) => {
+    if (event.action !== shootAction) return;
+    shootAction.crossFadeTo(walkAction, 0.18, false);
+    walkAction.play();
+  });
+
   const healthBar = createBotHealthBar();
+  healthBar.sprite.position.y = 2.15;
   group.add(healthBar.sprite);
   const bot = {
     group,
+    mixer,
+    walkAction,
+    shootAction,
+    headshotThreshold: enemyModelHeight * 0.78 * modelScale,
     health: 100,
     healthBar,
     alive: true,
@@ -549,7 +593,7 @@ function setState(nextState) {
   state = nextState;
   document.body.dataset.state = nextState;
   const messages = {
-    menu: ["準備進場", "每回合隨機刷新 5–20 名 BOT。敵人滿血 100 HP，頭部命中造成 80 傷害，身體命中造成 20 傷害。", "進入訓練場"],
+    menu: ["準備進場", "每回合隨機刷新 5–20 名 BOT 與補給道具。走近即可拾取機關槍或手榴彈，按 G 投擲手榴彈。", "進入訓練場"],
     paused: ["暫停中", "戰場已暫停。準備好後繼續回合。", "繼續遊戲"],
     won: ["回合勝利", "所有對手已被擊敗，做得好。", "再玩一回合"],
     lost: ["回合結束", "這次沒能守住訓練場，再試一次吧。", "重新開始"]
@@ -567,6 +611,8 @@ function updateHud() {
   healthBar.style.backgroundColor = health <= 30 ? "#ff655b" : "";
   ammoValue.textContent = isReloading ? "…" : String(ammo).padStart(2, "0");
   reserveValue.textContent = String(reserveAmmo).padStart(2, "0");
+  weaponName.textContent = weaponSpecs[activeWeapon].name;
+  grenadeValue.textContent = String(grenadesCount).padStart(2, "0");
   enemyCount.textContent = String(bots.filter((bot) => bot.alive).length).padStart(2, "0");
   const seconds = Math.max(0, Math.ceil(roundTime));
   timerDisplay.textContent = `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
@@ -589,27 +635,366 @@ function clearProjectiles() {
   while (projectiles.length > 0) removeProjectile(projectiles.length - 1);
 }
 
+function createPickupLabel(text, color) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 192;
+  canvas.height = 48;
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("Unable to create the pickup label canvas.");
+  context.fillStyle = "rgba(12, 16, 20, 0.88)";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.strokeStyle = color;
+  context.lineWidth = 3;
+  context.strokeRect(2, 2, canvas.width - 4, canvas.height - 4);
+  context.fillStyle = "#f2f4f4";
+  context.font = "bold 22px Segoe UI, sans-serif";
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.fillText(text, canvas.width / 2, canvas.height / 2);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: texture,
+    transparent: true,
+    depthWrite: false,
+    toneMapped: false
+  }));
+  sprite.position.y = 1.35;
+  sprite.scale.set(1.25, 0.31, 1);
+  return sprite;
+}
+
+function createPickup(type, x, z) {
+  const group = new THREE.Group();
+  const isMachinegun = type === "machinegun";
+  const accentColor = isMachinegun ? 0xc9fa58 : 0xffb44d;
+  const accentMaterial = new THREE.MeshStandardMaterial({
+    color: accentColor,
+    emissive: accentColor,
+    emissiveIntensity: 0.35,
+    roughness: 0.42
+  });
+  const darkMaterial = new THREE.MeshStandardMaterial({ color: 0x252c2e, metalness: 0.5, roughness: 0.5 });
+  const ring = new THREE.Mesh(
+    new THREE.TorusGeometry(0.48, 0.035, 6, 24),
+    accentMaterial
+  );
+  ring.rotation.x = Math.PI / 2;
+  ring.position.y = 0.08;
+  group.add(ring);
+
+  if (isMachinegun) {
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.13, 0.16), darkMaterial);
+    body.position.y = 0.46;
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.34, 8), accentMaterial);
+    barrel.rotation.x = Math.PI / 2;
+    barrel.position.set(0, 0.48, -0.25);
+    const magazine = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.24, 0.13), accentMaterial);
+    magazine.position.set(0.06, 0.29, 0.04);
+    group.add(body, barrel, magazine);
+  } else {
+    const body = new THREE.Mesh(new THREE.DodecahedronGeometry(0.23, 0), accentMaterial);
+    body.position.y = 0.48;
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.09, 8), darkMaterial);
+    cap.position.y = 0.7;
+    const handle = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.2, 0.06), darkMaterial);
+    handle.position.set(0.15, 0.66, 0);
+    group.add(body, cap, handle);
+  }
+
+  group.add(createPickupLabel(isMachinegun ? "機關槍" : "手榴彈", `#${accentColor.toString(16).padStart(6, "0")}`));
+  group.position.set(x, 0, z);
+  group.rotation.y = Math.random() * Math.PI * 2;
+  group.traverse((part) => {
+    if (part.isMesh) {
+      part.castShadow = true;
+      part.receiveShadow = true;
+    }
+  });
+  scene.add(group);
+  pickups.push({ type, group, elapsed: Math.random() * Math.PI * 2, notifiedFull: false });
+}
+
+function isPickupPositionAvailable(position) {
+  if (Math.hypot(position.x - player.position.x, position.z - player.position.z) < 6) return false;
+  if (solidSpecs.some((spec) =>
+    Math.abs(position.x - spec.x) < spec.w / 2 + 0.9 &&
+    Math.abs(position.z - spec.z) < spec.d / 2 + 0.9
+  )) return false;
+  if (bots.some((bot) => bot.alive && bot.group.position.distanceTo(position) < 2.5)) return false;
+  return pickups.every((pickup) => pickup.group.position.distanceTo(position) >= 2.5);
+}
+
+function spawnPickup(type) {
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    const position = new THREE.Vector3(
+      THREE.MathUtils.randFloat(-SPAWN_LIMIT, SPAWN_LIMIT),
+      0,
+      THREE.MathUtils.randFloat(-SPAWN_LIMIT, SPAWN_LIMIT)
+    );
+    if (!isPickupPositionAvailable(position)) continue;
+    createPickup(type, position.x, position.z);
+    return true;
+  }
+  return false;
+}
+
+function spawnRandomPickup() {
+  return spawnPickup(Math.random() < 0.5 ? "machinegun" : "grenade");
+}
+
+function removePickup(index) {
+  const [pickup] = pickups.splice(index, 1);
+  if (!pickup) return;
+  scene.remove(pickup.group);
+  const geometries = new Set();
+  const materials = new Set();
+  const textures = new Set();
+  pickup.group.traverse((part) => {
+    if (part.isSprite) {
+      if (part.material.map) textures.add(part.material.map);
+      materials.add(part.material);
+    } else if (part.isMesh) {
+      geometries.add(part.geometry);
+      materials.add(part.material);
+    }
+  });
+  for (const texture of textures) texture.dispose();
+  for (const material of materials) material.dispose();
+  for (const geometry of geometries) geometry.dispose();
+}
+
+function clearPickups() {
+  while (pickups.length > 0) removePickup(pickups.length - 1);
+}
+
+function pickupCapacityAvailable(pickup) {
+  if (pickup.type === "grenade") return grenadesCount < MAX_GRENADES;
+  return activeWeapon !== "machinegun" || reserveAmmo < 500;
+}
+
+function collectPickup(pickup) {
+  if (pickup.type === "machinegun") {
+    if (activeWeapon !== "machinegun") {
+      activeWeapon = "machinegun";
+      ammo = weaponSpecs.machinegun.magazineSize;
+      reserveAmmo = 200;
+      isReloading = false;
+      weapon.scale.setScalar(1.18);
+      showNotice("已裝備機關槍 · 100 發彈匣 · 400 發/分");
+    } else {
+      reserveAmmo = Math.min(500, reserveAmmo + 100);
+      showNotice("機關槍彈藥 +100");
+    }
+  } else {
+    grenadesCount += 1;
+    showNotice(`取得手榴彈 · ${grenadesCount} 枚`);
+  }
+
+  removePickup(pickups.indexOf(pickup));
+  updateHud();
+}
+
+function updatePickups(delta) {
+  if (pickups.length < MAX_ACTIVE_PICKUPS) {
+    pickupSpawnTimer -= delta;
+    if (pickupSpawnTimer <= 0) {
+      if (spawnRandomPickup()) pickupSpawnTimer = 8 + Math.random() * 5;
+      else pickupSpawnTimer = 3;
+    }
+  }
+
+  for (let index = pickups.length - 1; index >= 0; index -= 1) {
+    const pickup = pickups[index];
+    pickup.elapsed += delta;
+    pickup.group.position.y = 0.05 + Math.sin(pickup.elapsed * 2.4) * 0.08;
+    pickup.group.children[0].rotation.z += delta * 0.8;
+    const distance = Math.hypot(
+      player.position.x - pickup.group.position.x,
+      player.position.z - pickup.group.position.z
+    );
+    if (distance > 1.35) continue;
+    if (pickupCapacityAvailable(pickup)) {
+      collectPickup(pickup);
+    } else if (!pickup.notifiedFull) {
+      pickup.notifiedFull = true;
+      showNotice(pickup.type === "grenade" ? "手榴彈已滿" : "機關槍備用彈藥已滿");
+    }
+  }
+}
+
+function createGrenade() {
+  const material = new THREE.MeshStandardMaterial({
+    color: 0x6f8050,
+    metalness: 0.35,
+    roughness: 0.48
+  });
+  const mesh = new THREE.Mesh(new THREE.DodecahedronGeometry(GRENADE_RADIUS, 0), material);
+  mesh.castShadow = true;
+  scene.add(mesh);
+  return mesh;
+}
+
+function throwGrenade() {
+  if (state !== "playing") return;
+  if (grenadesCount <= 0) {
+    showNotice("沒有手榴彈 · 靠近場內道具補充");
+    return;
+  }
+
+  grenadesCount -= 1;
+  const direction = camera.getWorldDirection(new THREE.Vector3());
+  const origin = camera.position.clone().addScaledVector(direction, 0.8);
+  const velocity = direction.multiplyScalar(9);
+  velocity.y += 3.6;
+  const mesh = createGrenade();
+  mesh.position.copy(origin);
+  grenades.push({ mesh, velocity, fuse: GRENADE_FUSE, bounces: 0, grounded: false });
+  updateHud();
+}
+
+function removeGrenade(index) {
+  const [grenade] = grenades.splice(index, 1);
+  if (!grenade) return;
+  scene.remove(grenade.mesh);
+  grenade.mesh.geometry.dispose();
+  grenade.mesh.material.dispose();
+}
+
+function clearGrenades() {
+  while (grenades.length > 0) removeGrenade(grenades.length - 1);
+}
+
+function createExplosion(position) {
+  const mesh = new THREE.Mesh(
+    new THREE.SphereGeometry(1, 18, 12),
+    new THREE.MeshBasicMaterial({
+      color: 0xffa743,
+      transparent: true,
+      opacity: 0.28,
+      depthWrite: false,
+      side: THREE.DoubleSide
+    })
+  );
+  mesh.position.copy(position);
+  mesh.scale.setScalar(0.2);
+  scene.add(mesh);
+  explosions.push({ mesh, elapsed: 0, duration: 0.38 });
+}
+
+function clearExplosions() {
+  for (const explosion of explosions) {
+    scene.remove(explosion.mesh);
+    explosion.mesh.geometry.dispose();
+    explosion.mesh.material.dispose();
+  }
+  explosions.length = 0;
+}
+
+function updateExplosions(delta) {
+  for (let index = explosions.length - 1; index >= 0; index -= 1) {
+    const explosion = explosions[index];
+    explosion.elapsed += delta;
+    const progress = THREE.MathUtils.clamp(explosion.elapsed / explosion.duration, 0, 1);
+    explosion.mesh.scale.setScalar(6 * progress);
+    explosion.mesh.material.opacity = 0.28 * (1 - progress);
+    if (progress >= 1) {
+      scene.remove(explosion.mesh);
+      explosion.mesh.geometry.dispose();
+      explosion.mesh.material.dispose();
+      explosions.splice(index, 1);
+    }
+  }
+}
+
+function hasBlastLineOfSight(origin, target) {
+  const direction = target.clone().sub(origin);
+  const distance = direction.length();
+  if (distance <= 0.01) return true;
+  raycaster.set(origin, direction.normalize());
+  raycaster.far = distance - 0.05;
+  return raycaster.intersectObjects([...boundaryMeshes, ...obstacleMeshes], false).length === 0;
+}
+
+function detonateGrenade(position) {
+  createExplosion(position);
+  const explosionOrigin = position.clone().add(new THREE.Vector3(0, 0.08, 0));
+  for (const bot of bots) {
+    if (!bot.alive) continue;
+    const target = bot.group.position.clone().add(new THREE.Vector3(0, 0.9, 0));
+    const distance = target.distanceTo(position);
+    const damage = distance <= 3 ? 100 : distance <= 5 ? 50 : distance <= 6 ? 30 : 0;
+    if (damage > 0 && hasBlastLineOfSight(explosionOrigin, target)) {
+      applyBotDamage(bot, damage);
+      if (state !== "playing") return;
+    }
+  }
+}
+
+function updateGrenades(delta) {
+  for (let index = grenades.length - 1; index >= 0; index -= 1) {
+    const grenade = grenades[index];
+    if (!grenade.grounded) {
+      grenade.velocity.y -= 9.8 * delta;
+      const start = grenade.mesh.position.clone();
+      const end = start.clone().addScaledVector(grenade.velocity, delta);
+      const movement = end.clone().sub(start);
+      const distance = movement.length();
+      if (distance > 0) {
+        raycaster.set(start, movement.normalize());
+        raycaster.far = distance;
+        const hit = raycaster.intersectObjects([floor, ...boundaryMeshes, ...obstacleMeshes], false)[0];
+        if (hit) {
+          const normal = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
+          grenade.mesh.position.copy(hit.point).addScaledVector(normal, GRENADE_RADIUS);
+          if (hit.object === floor || normal.y > 0.65) {
+            grenade.grounded = true;
+            grenade.velocity.set(0, 0, 0);
+          } else {
+            grenade.velocity.reflect(normal).multiplyScalar(0.38);
+            grenade.bounces += 1;
+            if (grenade.bounces >= 3 || grenade.velocity.lengthSq() < 1) {
+              grenade.grounded = true;
+              grenade.velocity.set(0, 0, 0);
+            }
+          }
+        } else {
+          grenade.mesh.position.copy(end);
+        }
+      }
+    }
+
+    grenade.fuse -= delta;
+    if (grenade.fuse <= 0) {
+      const position = grenade.mesh.position.clone();
+      removeGrenade(index);
+      detonateGrenade(position);
+      if (state !== "playing") return;
+    }
+  }
+}
+
 function removeBots() {
   for (const bot of bots) {
     scene.remove(bot.group);
+    bot.mixer.stopAllAction();
     bot.healthBar.texture.dispose();
     bot.healthBar.sprite.material.dispose();
-    bot.group.traverse((part) => {
-      if (!part.isMesh) return;
-      part.geometry.dispose();
-      if (Array.isArray(part.material)) part.material.forEach((material) => material.dispose());
-      else part.material.dispose();
-    });
   }
   bots.length = 0;
 }
 
 function applyProjectileDamageToBot(bot, hit) {
-  const isHeadshot = hit.object.userData.hitZone === "head";
-  bot.health = Math.max(0, bot.health - (isHeadshot ? 80 : 20));
-  updateBotHealthBar(bot);
+  const isHeadshot = hit.point.y - bot.group.position.y >= bot.headshotThreshold;
+  applyBotDamage(bot, isHeadshot ? 80 : 20);
   hitMarker.classList.add("active");
   hitMarkerTimer = 0.12;
+}
+
+function applyBotDamage(bot, damage) {
+  bot.health = Math.max(0, bot.health - damage);
+  updateBotHealthBar(bot);
   if (bot.health <= 0) {
     bot.alive = false;
     scene.remove(bot.group);
@@ -665,10 +1050,10 @@ function updateProjectiles(delta) {
       }
 
       if (hit) {
-        const botIndex = hit.object.userData.botIndex;
-        if (projectile.owner === "player" && botIndex !== undefined) {
+        if (projectile.owner === "player") {
           const bot = bots.find((candidate) =>
-            candidate.alive && candidate.group.children.some((part) => part.userData.botIndex === botIndex)
+            candidate.alive &&
+            candidate.group.getObjectById(hit.object.id) !== undefined
           );
           if (bot) applyProjectileDamageToBot(bot, hit);
         }
@@ -731,6 +1116,7 @@ function moveBots(delta) {
   const playerGround = new THREE.Vector3(player.position.x, 0, player.position.z);
   for (const bot of bots) {
     if (!bot.alive) continue;
+    bot.mixer.update(delta);
     const position = bot.group.position;
     const toPlayer = playerGround.clone().sub(position);
     const distance = toPlayer.length();
@@ -770,6 +1156,8 @@ function moveBots(delta) {
       direction.y += (Math.random() - 0.5) * 0.045;
       direction.z += (Math.random() - 0.5) * 0.07;
       createProjectile(origin, direction, "enemy", 4, 48, 2.5);
+      bot.walkAction.crossFadeTo(bot.shootAction, 0.12, false);
+      bot.shootAction.reset().play();
       bot.shotCooldown = 2.4 + Math.random() * 1.5;
     }
   }
@@ -792,8 +1180,9 @@ function shoot() {
     nextShotAt = performance.now() + 350;
     return;
   }
+  const weaponSpec = weaponSpecs[activeWeapon];
   ammo -= 1;
-  nextShotAt = performance.now() + 220;
+  nextShotAt = performance.now() + weaponSpec.fireInterval;
   updateHud();
 
   const direction = camera.getWorldDirection(new THREE.Vector3());
@@ -806,14 +1195,18 @@ function shoot() {
 }
 
 function reload() {
-  if (state !== "playing" || isReloading || ammo === 30 || reserveAmmo === 0) return;
+  const magazineSize = weaponSpecs[activeWeapon].magazineSize;
+  if (state !== "playing" || isReloading || ammo === magazineSize || reserveAmmo === 0) return;
   isReloading = true;
-  reloadTimer = 1.25;
+  reloadTimer = weaponSpecs[activeWeapon].reloadDuration;
   updateHud();
 }
 
 function resetRound() {
   clearProjectiles();
+  clearGrenades();
+  clearPickups();
+  clearExplosions();
   removeBots();
   player.position.set(0, 1.65, 24);
   camera.position.copy(player.position);
@@ -822,9 +1215,16 @@ function resetRound() {
   health = 100;
   ammo = 30;
   reserveAmmo = 90;
+  activeWeapon = "rifle";
+  weapon.scale.setScalar(1);
+  grenadesCount = 1;
   roundTime = 90;
   isReloading = false;
   reloadTimer = 0;
+  spawnPickup("machinegun");
+  spawnPickup("grenade");
+  spawnRandomPickup();
+  pickupSpawnTimer = 6 + Math.random() * 4;
   yaw = 0;
   pitch = 0;
   camera.rotation.set(0, 0, 0);
@@ -835,6 +1235,7 @@ function endRound(won) {
   if (state !== "playing") return;
   isFiring = false;
   clearProjectiles();
+  clearGrenades();
   if (document.pointerLockElement) document.exitPointerLock();
   setState(won ? "won" : "lost");
 }
@@ -882,6 +1283,7 @@ document.addEventListener("mousemove", (event) => {
 document.addEventListener("keydown", (event) => {
   if (state === "playing") keys.add(event.code);
   if (event.code === "KeyR") reload();
+  if (event.code === "KeyG" && !event.repeat) throwGrenade();
   if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.code)) event.preventDefault();
 });
 
@@ -901,16 +1303,21 @@ window.addEventListener("blur", () => keys.clear());
 function update(delta) {
   if (state !== "playing") return;
   movePlayer(delta);
+  updatePickups(delta);
   moveBots(delta);
   if (state !== "playing") return;
   updateProjectiles(delta);
   if (state !== "playing") return;
+  updateGrenades(delta);
+  if (state !== "playing") return;
+  updateExplosions(delta);
   if (isFiring) shoot();
   if (isReloading) {
     reloadTimer -= delta;
     if (reloadTimer <= 0) {
-      const loaded = Math.min(30, reserveAmmo);
-      ammo = loaded;
+      const needed = weaponSpecs[activeWeapon].magazineSize - ammo;
+      const loaded = Math.min(needed, reserveAmmo);
+      ammo += loaded;
       reserveAmmo -= loaded;
       isReloading = false;
       updateHud();
@@ -953,7 +1360,7 @@ loadPrototypeKit().then(() => {
   animate();
 }).catch((error) => {
   overlayTitle.textContent = "場景載入失敗";
-  overlayCopy.textContent = "請確認 kenney_prototype-kit 素材資料夾完整，並重新整理頁面。";
+  overlayCopy.textContent = "請確認 kenney_prototype-kit 與 ass 資料夾素材完整，並重新整理頁面。";
   startButton.textContent = "無法載入場景";
-  console.error("Failed to load Kenney Prototype Kit assets.", error);
+  console.error("Failed to load game assets.", error);
 });

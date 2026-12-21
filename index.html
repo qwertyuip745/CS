@@ -35,8 +35,10 @@
             <div class="health-line"><strong id="health-value">100</strong><div class="health-track"><span id="health-bar"></span></div></div>
           </div>
           <div class="ammo-panel">
+            <small id="weapon-name">標準步槍</small>
             <div><strong id="ammo-value">30</strong><span> / <b id="reserve-value">90</b></span></div>
             <small>彈藥 <b>·</b> R 重新裝填</small>
+            <div class="grenade-readout"><span><kbd>G</kbd> 手榴彈</span><strong id="grenade-count">01</strong></div>
           </div>
         </div>
         <div id="notice" role="status"></div>
@@ -46,11 +48,12 @@
         <div class="overlay-card">
           <div class="eyebrow"><span></span>單人訓練 · 回合制</div>
           <h1 id="overlay-title">準備進場<span>.</span></h1>
-          <p id="overlay-copy">每回合隨機刷新 5–20 名 BOT。敵人滿血 100 HP，頭部命中造成 80 傷害，身體命中造成 20 傷害。</p>
+          <p id="overlay-copy">每回合隨機刷新 5–20 名 BOT，場內也會隨機補充機關槍與手榴彈。走近即可拾取；G 投擲手榴彈。</p>
           <div class="controls">
             <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><span>移動</span></div>
             <div><kbd>滑鼠</kbd><span>瞄準</span><kbd>左鍵</kbd><span>射擊</span></div>
-            <div><kbd>R</kbd><span>重新裝填</span><kbd>Esc</kbd><span>暫停</span></div>
+            <div><kbd>R</kbd><span>重新裝填</span><kbd>G</kbd><span>投擲手榴彈</span></div>
+            <div><kbd>走近</kbd><span>自動拾取道具</span><kbd>Esc</kbd><span>暫停</span></div>
           </div>
           <button id="start-button" type="button">進入訓練場 <span>→</span></button>
           <small class="footnote">素材：Kenney Prototype Kit（CC0）· 建議使用桌面瀏覽器與滑鼠遊玩</small>

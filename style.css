@@ -201,6 +201,18 @@ body[data-state="playing"] #hud { display: block; }
 .ammo-panel > div span b { font-weight: 400; }
 .ammo-panel small { display: block; margin-top: 8px; }
 .ammo-panel b { color: var(--accent); }
+#weapon-name { margin: 0 0 6px; color: var(--accent); }
+.ammo-panel .grenade-readout {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 9px;
+  margin-top: 9px;
+  color: var(--muted);
+  font: 11px "Consolas", monospace;
+}
+.grenade-readout kbd { min-width: 20px; padding: 2px 5px; }
+.grenade-readout strong { color: #ffb44d; font: 15px "Consolas", monospace; }
 
 #notice {
   position: absolute;
